@@ -13,10 +13,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
-    API_BASE_URL,
+    API_FALLBACK_HEADER_URLS,
+    API_HEADER_URL,
+    API_KEYFIGURES_FALLBACK_URL,
+    API_KEYFIGURES_URL,
     API_TIMEOUT,
     DATA_YAHOO_CACHE,
     DOMAIN,
+    ING_API_HEADERS,
     YAHOO_SYMBOL_CACHE_TTL_SEC,
 )
 
@@ -60,59 +64,186 @@ def _session(hass: HomeAssistant) -> aiohttp.ClientSession:
     return async_get_clientsession(hass)
 
 
+def normalize_header_payload(payload: Any) -> dict[str, Any] | None:
+    """Normalize ING instrument-header / instrumentheader payload to a single dict."""
+    if isinstance(payload, list):
+        if not payload:
+            return None
+        first = payload[0]
+        return first if isinstance(first, dict) else None
+
+    if isinstance(payload, dict):
+        for list_key in ("items", "instruments", "results", "data"):
+            nested_list = payload.get(list_key)
+            if isinstance(nested_list, list) and nested_list:
+                first = nested_list[0]
+                if isinstance(first, dict):
+                    return first
+        return payload
+
+    return None
+
+
+def extract_price(payload: dict[str, Any]) -> Any:
+    """Extract price across ING instrument-header / fund / ETF / share payloads."""
+    for key in ("price", "lastPrice", "nav", "issuePrice", "currentPrice", "bidPrice"):
+        if payload.get(key) is not None:
+            return payload.get(key)
+    for nested_key in ("quote", "prices", "instrument", "header"):
+        nested = payload.get(nested_key)
+        if isinstance(nested, dict):
+            for key in ("price", "lastPrice", "nav", "currentPrice"):
+                if nested.get(key) is not None:
+                    return nested.get(key)
+    return None
+
+
+def extract_currency(payload: dict[str, Any]) -> str:
+    """Extract currency sign/symbol across ING payloads."""
+    for key in ("currencySign", "currency", "currencyIsoCode"):
+        val = payload.get(key)
+        if val:
+            return str(val)
+    for nested_key in ("quote", "instrument"):
+        nested = payload.get(nested_key)
+        if isinstance(nested, dict):
+            for key in ("currencySign", "currency", "currencyIsoCode"):
+                if nested.get(key):
+                    return str(nested.get(key))
+    return "€"
+
+
+async def _fetch_json(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    allow_404: bool = False,
+) -> Any:
+    """Perform an HTTP GET against the ING API and decode JSON."""
+    try:
+        async with session.get(
+            url, headers=ING_API_HEADERS, timeout=_client_timeout()
+        ) as resp:
+            if resp.status == 404 and allow_404:
+                _LOGGER.debug("Endpoint returned 404: %s", url)
+                return None
+            if resp.status != 200:
+                raise INGApiError(
+                    f"HTTP {resp.status} for {url}",
+                    status=resp.status,
+                )
+            return await resp.json(content_type=None)
+    except INGApiError:
+        raise
+    except TimeoutError as err:
+        raise INGApiError(f"Timeout fetching {url}") from err
+    except (aiohttp.ClientError, OSError) as err:
+        raise INGApiError(f"Connection error fetching {url}: {err}") from err
+
+
 async def async_fetch_instrument_header(
     hass: HomeAssistant,
     isin: str,
 ) -> dict[str, Any]:
-    """Fetch instrument header. Raises INGApiError on failure."""
-    url = f"{API_BASE_URL}/instrument-header?isinOrSearchTerm={quote(isin)}"
-    session = _session(hass)
-    try:
-        async with session.get(url, timeout=_client_timeout()) as resp:
-            if resp.status != 200:
-                raise INGApiError(
-                    f"instrumentheader HTTP {resp.status}",
-                    status=resp.status,
-                )
-            data = await resp.json()
-    except (aiohttp.ClientError, TimeoutError, OSError) as err:
-        raise INGApiError(f"instrumentheader fetch failed: {err}") from err
+    """Fetch instrument header with primary + legacy fallback endpoints.
 
-    if not isinstance(data, dict) or data.get("price") is None:
-        raise INGApiError("No price in instrumentheader")
-    return data
+    Raises INGApiError when no candidate returns a usable price payload.
+    """
+    encoded = quote(isin)
+    candidate_urls = [API_HEADER_URL.format(isin=encoded)] + [
+        tmpl.format(isin=encoded) for tmpl in API_FALLBACK_HEADER_URLS
+    ]
+    session = _session(hass)
+    last_err: INGApiError | None = None
+
+    for idx, url in enumerate(candidate_urls):
+        try:
+            raw = await _fetch_json(session, url, allow_404=False)
+        except INGApiError as err:
+            last_err = err
+            if idx < len(candidate_urls) - 1:
+                _LOGGER.debug(
+                    "Endpoint failed for %s at %s (%s), trying next",
+                    isin,
+                    url,
+                    err,
+                )
+                continue
+            raise
+
+        data = normalize_header_payload(raw)
+        if isinstance(data, dict) and extract_price(data) is not None:
+            if idx > 0:
+                _LOGGER.debug("Resolved %s via fallback endpoint %s", isin, url)
+            return data
+
+        last_err = INGApiError("No price in instrumentheader")
+        if idx < len(candidate_urls) - 1:
+            _LOGGER.debug(
+                "No usable price for %s at %s, trying next",
+                isin,
+                url,
+            )
+            continue
+
+    if last_err is not None:
+        raise last_err
+    raise INGApiError(f"instrument-header failed for {isin}")
 
 
 async def async_fetch_keyfigures(
     hass: HomeAssistant,
     isin: str,
 ) -> tuple[dict[str, Any], bool]:
-    """Fetch keyfigures. Soft-fails: returns ({}, False) on any non-success."""
-    url = f"{API_BASE_URL}/share/keyfigures/{quote(isin)}"
+    """Fetch keyfigures. Soft-fails: returns ({}, False) on any non-success.
+
+    Tries share-ng first, then the legacy share/keyfigures path.
+    """
+    encoded = quote(isin)
+    candidate_urls = [
+        API_KEYFIGURES_URL.format(isin=encoded),
+        API_KEYFIGURES_FALLBACK_URL.format(isin=encoded),
+    ]
     session = _session(hass)
-    try:
-        async with session.get(url, timeout=_client_timeout()) as resp:
-            if resp.status == 404:
-                _LOGGER.debug("No keyfigures for %s (HTTP 404).", isin)
-                return {}, False
-            if resp.status != 200:
-                _LOGGER.warning(
-                    "Keyfigures unavailable for %s (HTTP %s); continuing with price only.",
-                    isin,
-                    resp.status,
-                )
-                return {}, False
-            data = await resp.json()
-            if isinstance(data, dict):
-                return data, True
+
+    for idx, url in enumerate(candidate_urls):
+        try:
+            data = await _fetch_json(session, url, allow_404=True)
+        except INGApiError as err:
+            _LOGGER.debug(
+                "Keyfigures endpoint failed for %s at %s: %s",
+                isin,
+                url,
+                err,
+            )
+            if idx < len(candidate_urls) - 1:
+                continue
+            _LOGGER.warning(
+                "Keyfigures fetch failed for %s: %s; continuing with price only.",
+                isin,
+                err,
+            )
             return {}, False
-    except (aiohttp.ClientError, TimeoutError, OSError) as err:
-        _LOGGER.warning(
-            "Keyfigures fetch failed for %s: %s; continuing with price only.",
-            isin,
-            err,
-        )
-        return {}, False
+
+        if isinstance(data, dict) and data:
+            if idx > 0:
+                _LOGGER.debug(
+                    "Resolved keyfigures for %s via fallback endpoint %s",
+                    isin,
+                    url,
+                )
+            return data, True
+
+        if idx < len(candidate_urls) - 1:
+            _LOGGER.debug(
+                "No keyfigures for %s at %s, trying fallback",
+                isin,
+                url,
+            )
+            continue
+
+    _LOGGER.debug("No keyfigures for %s (all endpoints empty/404).", isin)
+    return {}, False
 
 
 def map_instrument_data(
@@ -124,15 +255,33 @@ def map_instrument_data(
     keyfigures_source: str = "ing",
 ) -> dict[str, Any]:
     """Normalize ING API payloads into coordinator data."""
+    change_percent = (
+        header.get("changePercent")
+        if header.get("changePercent") is not None
+        else header.get("performancePercent")
+    )
+    change_absolute = (
+        header.get("changeAbsolute")
+        if header.get("changeAbsolute") is not None
+        else header.get("performanceAbsolute")
+    )
+    last_update = (
+        header.get("priceChangeDate")
+        or header.get("lastUpdate")
+        or header.get("date")
+        or header.get("navDate")
+    )
     return {
-        "name": header.get("name"),
+        "name": header.get("name")
+        or header.get("title")
+        or header.get("instrumentName"),
         "isin": header.get("isin") or isin,
-        "currency": header.get("currencySign"),
-        "change_percent": header.get("changePercent"),
-        "change_absolute": header.get("changeAbsolute"),
-        "exchange": header.get("exchangeName"),
-        "last_update": header.get("priceChangeDate"),
-        "price": header.get("price"),
+        "currency": extract_currency(header),
+        "change_percent": change_percent,
+        "change_absolute": change_absolute,
+        "exchange": header.get("exchangeName") or header.get("marketName"),
+        "last_update": last_update,
+        "price": extract_price(header),
         "keyfigures_available": bool(keyfigures_available),
         "keyfigures_source": keyfigures_source,
         "dividend_yield": keyfigures.get("dividendYield"),

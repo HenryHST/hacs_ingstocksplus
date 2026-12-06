@@ -4,9 +4,29 @@ DOMAIN = "ingstocksplus"
 
 # ING API (public, unofficial)
 API_BASE_URL = "https://component-api.wertpapiere.ing.de/api/v1"
+API_HEADER_URL = (
+    f"{API_BASE_URL}/instrument-header?isinOrSearchTerm={{isin}}"
+)
+API_KEYFIGURES_URL = f"{API_BASE_URL}/share-ng/keyfigures/{{isin}}"
+API_KEYFIGURES_FALLBACK_URL = f"{API_BASE_URL}/share/keyfigures/{{isin}}"
+API_FALLBACK_HEADER_URLS = [
+    f"{API_BASE_URL}/components/instrumentheader/{{isin}}",
+    f"{API_BASE_URL}/components/fondsheader/{{isin}}",
+    f"{API_BASE_URL}/components/etfheader/{{isin}}",
+    f"{API_BASE_URL}/components/shareheader/{{isin}}",
+]
 API_TIMEOUT = 20
 API_RETRY_ATTEMPTS = 2
 API_RETRY_DELAY_SEC = 5
+ING_API_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://wertpapiere.ing.de",
+    "Referer": "https://wertpapiere.ing.de/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
 
 # Yahoo ISIN→symbol cache TTL and poll stagger
 YAHOO_SYMBOL_CACHE_TTL_SEC = 24 * 60 * 60

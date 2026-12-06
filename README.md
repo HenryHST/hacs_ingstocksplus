@@ -14,7 +14,7 @@ but has been **completely rebuilt and extended** with modern Home Assistant best
 - Fetch **stock & ETF prices** by ISIN (ING `instrument-header`)
 - **Configurable scan interval** per instrument (changeable later via Options)
 - **Quantity** option with calculated **position value** (`price × quantity`; set quantity **> 0**)
-- Key figures from ING (`share/keyfigures`) when available:
+- Key figures from ING (`share-ng/keyfigures`, fallback `share/keyfigures`) when available:
   - P/E ratio (KGV)
   - Market capitalization
   - 52-week high / low
@@ -165,6 +165,13 @@ https://github.com/Sundancer78/hacs_ingstocksplus/issues
 
 ## Changelog
 
+### 1.4.1
+- Port upstream 1.3.1 API robustness: header fallback chain for ETF/fund payloads
+- Prefer `/share-ng/keyfigures/{isin}` with soft fallback to `/share/keyfigures/{isin}`
+- Normalize nested header payloads and alternate price/currency fields
+- Add `issue_tracker` to manifest and HACS/hassfest `validate.yml`
+- Keep local Stocks Plus branding (icons unchanged)
+
 ### 1.4.0
 - Portfolio total sensor across all entries (currency mismatch attributes)
 - Optional market-hours polling (Xetra / US sessions)
@@ -185,6 +192,7 @@ https://github.com/Sundancer78/hacs_ingstocksplus/issues
 
 ### 1.3.1
 - Switch price endpoint to `/instrument-header?isinOrSearchTerm={isin}`
+- Legacy header fallbacks and keyfigures soft-fail for ETF/fund 404s (upstream)
 
 ### 1.3.0
 - Soft-fail keyfigures so price updates stay available
