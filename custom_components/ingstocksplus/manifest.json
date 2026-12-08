@@ -1,13 +1,13 @@
 {
   "domain": "ingstocksplus",
   "name": "ING Stocks Plus",
-  "version": "1.4.1",
-  "documentation": "https://github.com/Sundancer78/hacs_ingstocksplus",
-  "issue_tracker": "https://github.com/Sundancer78/hacs_ingstocksplus/issues",
-  "requirements": [],
-  "dependencies": [],
   "codeowners": ["@Sundancer78"],
   "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Sundancer78/hacs_ingstocksplus",
+  "integration_type": "device",
   "iot_class": "cloud_polling",
-  "integration_type": "device"
+  "issue_tracker": "https://github.com/Sundancer78/hacs_ingstocksplus/issues",
+  "requirements": [],
+  "version": "1.4.1"
 }
