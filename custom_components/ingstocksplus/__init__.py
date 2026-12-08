@@ -34,9 +34,6 @@ from .helpers import (
 PLATFORMS = ["sensor"]
 _LOGGER = logging.getLogger(__name__)
 
-# #region agent log
-# Hypothesis B: hassfest requires CONFIG_SCHEMA when async_setup exists.
-# #endregion
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 SERVICE_REFRESH_SCHEMA = vol.Schema(
